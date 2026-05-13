@@ -1,0 +1,154 @@
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import StandardScaler, PolynomialFeatures
+from sklearn.pipeline import Pipeline
+
+# Train Verisinin Yüklenmesi
+train_df = pd.read_csv('train.csv', delimiter = ",")
+display(train_df)
+
+train_df.info()
+
+# Train Boş Veri Kontrolü
+print("Train Seti Eksik Veri Sayısı:\n", train_df.isnull().sum())
+
+#Train Eksik Değerlerin Doldurulması
+# 1. Mod ile doldurulacak kategorik sütunlar
+mode_cols = ['meslek', 'kronotip', 'ruh_sagligi_durumu']
+
+for col in mode_cols:
+    # mode() fonksiyonu bir seri döndürür, bu yüzden [0] ile ilk değeri alıyoruz
+    train_df[col] = train_df[col].fillna(train_df[col].mode()[0])
+
+# 2. Medyan ile doldurulacak sayısal sütunlar
+median_cols = ['vucut_kitle_indeksi', 'uyku_oncesi_kafein_mg', 'stres_skoru']
+
+for col in median_cols:
+    train_df[col] = train_df[col].fillna(train_df[col].median())
+
+# 3. Kontrol: Boş değer kalıp kalmadığını teyit edelim
+print("İşlem sonrası boş değer durumu:")
+print(train_df[mode_cols + median_cols].isnull().sum())
+
+# Veriyi görüntüle
+display(train_df.head())
+
+# Test Verisinin Yüklenmesi
+test_df = pd.read_csv('test_x.csv', delimiter = ",")
+display(test_df)
+
+test_df.info()
+
+# Test Boş Veri Kontrolü
+print("\nTest Seti Eksik Veri Sayısı:\n", test_df.isnull().sum())
+
+#TestEksik Değerlerinin Traindeki Değerlerle Doldurulması
+# --- 1. ADIM: Train setinden değerleri hesapla ---
+# Mod değerlerini hesapla (her biri birer değer döner)
+meslek_mod = train_df['meslek'].mode()[0]
+kronotip_mod = train_df['kronotip'].mode()[0]
+ruh_sagligi_mod = train_df['ruh_sagligi_durumu'].mode()[0]
+
+# Medyan değerlerini hesapla
+vki_median = train_df['vucut_kitle_indeksi'].median()
+kafein_median = train_df['uyku_oncesi_kafein_mg'].median()
+stres_median = train_df['stres_skoru'].median()
+
+# --- 2. ADIM: Test setindeki boşlukları bu değerlerle doldur ---
+# Mod ile doldurulacaklar
+test_df['meslek'] = test_df['meslek'].fillna(meslek_mod)
+test_df['kronotip'] = test_df['kronotip'].fillna(kronotip_mod)
+test_df['ruh_sagligi_durumu'] = test_df['ruh_sagligi_durumu'].fillna(ruh_sagligi_mod)
+
+# Medyan ile doldurulacaklar
+test_df['vucut_kitle_indeksi'] = test_df['vucut_kitle_indeksi'].fillna(vki_median)
+test_df['uyku_oncesi_kafein_mg'] = test_df['uyku_oncesi_kafein_mg'].fillna(kafein_median)
+test_df['stres_skoru'] = test_df['stres_skoru'].fillna(stres_median)
+
+# --- 3. ADIM: Kontrol ---
+print("Test setinde boş değer kaldı mı?")
+print(test_df[['meslek', 'kronotip', 'ruh_sagligi_durumu', 
+               'vucut_kitle_indeksi', 'uyku_oncesi_kafein_mg', 'stres_skoru']].isnull().sum())
+
+display(test_df)
+
+#  Veri Ön İşleme (Preprocessing)
+# 'id' kolonunu çıkarıyoruz, 'bilissel_performans_skoru' hedef değişkenimiz
+target = 'bilissel_performans_skoru'
+X = train_df.drop(columns=['id', target])
+y = train_df[target]
+
+# 1. Önce kategorik kolonları otomatik olarak tespit edelim
+categorical_cols = X.select_dtypes(include=['object']).columns.tolist()
+
+# 2. Şimdi One-Hot Encoding işlemini yapalım
+X_encoded = pd.get_dummies(X, columns=categorical_cols, drop_first=True)
+
+# Kontrol için ilk 5 satıra bakalım
+print("Kategorik kolonlar:", categorical_cols)
+display(X_encoded.head())
+
+# One-Hot Encoding (Kategorik verileri sayıya çevirme)
+X_encoded = pd.get_dummies(X, columns=categorical_cols, drop_first=True)
+
+# Modeli Eğitme
+model = LinearRegression()
+model.fit(X_encoded, y)
+
+# Train Performansı (RMSE Hesaplama)
+train_preds = model.predict(X_encoded)
+rmse_train = np.sqrt(mean_squared_error(y, train_preds))
+print(f"\nTrain Seti RMSE Değeri: {rmse_train:.4f}")
+
+#  Aykırı Değer (Outlier) Temizliği 
+# (Hedef değişkende çok uç değerler RMSE'yi bozar)
+low_limit = train_df[target].quantile(0.01)
+high_limit = train_df[target].quantile(0.99)
+train_df_filtered = train_df[(train_df[target] >= low_limit) & (train_df[target] <= high_limit)]
+
+X_filtered = train_df_filtered.drop(columns=['id', target])
+y_filtered = train_df_filtered[target]
+
+#  Kategorik Verileri Tekrar Encode Etme (Filtrelenmiş Veri ile)
+X_filtered_encoded = pd.get_dummies(X_filtered, columns=categorical_cols, drop_first=True)
+
+# Pipeline Oluşturma: Ölçeklendirme + Polinomik Özellikler + Regresyon
+# PolynomialFeatures(degree=2) değişkenlerin birbirleriyle etkileşimini (interaction) yakalar.
+# Örneğin: (yaş * uyku_süresi) gibi yeni anlamlı değişkenler türetir.
+model_optimized = Pipeline([
+    ('scaler', StandardScaler()),
+    ('poly', PolynomialFeatures(degree=2, interaction_only=True)),
+    ('regressor', LinearRegression())
+])
+
+
+#  Modeli Eğitme
+model_optimized.fit(X_filtered_encoded, y_filtered)
+
+#  Yeni RMSE Hesaplama
+train_preds_opt = model_optimized.predict(X_filtered_encoded)
+rmse_opt = np.sqrt(mean_squared_error(y_filtered, train_preds_opt))
+
+print(f"Optimize Edilmiş Train RMSE: {rmse_opt:.4f}")
+
+#  Test Seti Tahmini
+# Test setini train kolon yapısına eşitleme
+X_test_final = pd.get_dummies(test_df.drop(columns=['id']), columns=categorical_cols, drop_first=True)
+X_test_final = X_test_final.reindex(columns=X_filtered_encoded.columns, fill_value=0)
+
+test_predictions_final = model_optimized.predict(X_test_final)
+
+# Tahminlerin 0-10 aralığında kalmasını sağlama (Clip işlemi)
+test_predictions_final = np.clip(test_predictions_final, 0, 10)
+
+display(test_predictions_final)
+
+# Sonuçları test_df'e ekleme veya ayrı kaydetme
+test_df['tahmin_bilissel_performans_skoru'] = test_predictions_final
+print("\nTest seti tahminleri başarıyla tamamlandı.")
+test_df.to_csv('test_tahminler.csv', index=False)
+
